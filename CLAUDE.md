@@ -97,6 +97,19 @@ Spreadsheet Sync's variants, strokes and text placeholders. `parseName` and
   by name through gviz `&sheet=` on Populate (`listNames` in selection-state).
 - `@` at the start of a selected auto-layout frame: its first child is
   duplicated until there is one child per record, then each child is filled.
+- A selected frame, group, section or instance (a Product Grid instance of
+  Product Cards), not bound by its own name, holding two or more instances of one
+  component (or component set) whose bound fields overlap counts as those
+  instances, one record each (`expandTargets` / `repeatedInstances` /
+  `biggestList` in code.js). They are found at any depth, also inside an
+  unbound instance (cards inside a pattern's Carousel instance), but not in a
+  `-` layer; the shallowest list wins, so a card's sub-instances never beat
+  the cards. Overlap, not equal fields, because a card whose variant switched
+  may bind one field more. Ordered by layer order when every frame on the
+  way down is auto layout, otherwise by canvas position. Instances with no
+  field in common (`{price}` and `{oldPrice}` of one Price component) are not
+  a list, so a selected card frame stays one target. Bound layers in the
+  frame outside those instances are not filled.
 - `-` at the start skips the layer and its children; main components, selected
   or inside the selection, are skipped unless named with a leading `+`, and
   a selection of only main components leaves Populate disabled.

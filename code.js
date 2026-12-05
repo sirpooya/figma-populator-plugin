@@ -27,16 +27,109 @@ function getSelectedTargets() {
     const isMain = node.type === "COMPONENT" || node.type === "COMPONENT_SET";
     return !parsed.ignore && (!isMain || parsed.include);
   });
-  const parent = targets.length && targets[0].parent;
-  const sameAutoLayout = parent && "layoutMode" in parent && parent.layoutMode !== "NONE" &&
-    targets.every((node) => node.parent === parent);
-  if (sameAutoLayout) {
-    return targets.sort((a, b) => parent.children.indexOf(a) - parent.children.indexOf(b));
+  return readingOrder(targets);
+}
+
+function isAutoLayout(node) {
+  return !!node && "layoutMode" in node && node.layoutMode !== "NONE";
+}
+
+// Siblings in one auto-layout parent keep their layer order; anything else
+// goes top to bottom, then left to right on the canvas.
+function readingOrder(nodes) {
+  const parent = nodes.length && nodes[0].parent;
+  if (isAutoLayout(parent) && nodes.every((node) => node.parent === parent)) {
+    return nodes.sort((a, b) => parent.children.indexOf(a) - parent.children.indexOf(b));
   }
   const at = (node) => node.absoluteTransform;
-  return targets.sort((a, b) =>
+  return nodes.sort((a, b) =>
     Math.round(at(a)[1][2]) - Math.round(at(b)[1][2]) || at(a)[0][2] - at(b)[0][2]
   );
+}
+
+// A selected frame, group, section or instance (a Product Grid instance of
+// Product Card instances), not bound by its own name, that holds two or more
+// instances of one component binding overlapping fields ({title}, #price,
+// ...) is a list: each of those instances is filled with its own record, as
+// if they were selected one by one. Other instances in it are left alone, and
+// so are its bound layers outside those instances. Instances count wherever
+// they sit inside it (rows of cards, or cards inside a Carousel instance of a
+// pattern), but not inside a layer named "-..." or a bound instance; the
+// shallowest such list wins, so a card's own sub-instances never beat the
+// cards. Overlap rather than equal fields, because a card whose variant was
+// switched may bind one field more ({stock}); instances with no field in
+// common (a {price} and an {oldPrice} of one Price component) are not a list,
+// so a card frame stays one target.
+async function repeatedInstances(container) {
+  // level: how many instances deep below the container.
+  const found = [];
+  const collect = (node, inAutoLayout, level) => {
+    for (const child of node.children) {
+      const parsed = parseName(child.name);
+      if (parsed.ignore || child.type === "COMPONENT" || child.type === "COMPONENT_SET") continue;
+      const autoLayout = inAutoLayout && isAutoLayout(child);
+      if (child.type === "INSTANCE") {
+        found.push({ node: child, inAutoLayout, level });
+        if (!parsed.bindings.length && "children" in child) collect(child, autoLayout, level + 1);
+      } else if ("children" in child) {
+        collect(child, autoLayout, level);
+      }
+    }
+  };
+  collect(container, isAutoLayout(container), 0);
+
+  const levels = [...new Set(found.map((entry) => entry.level))].sort((a, b) => a - b);
+  for (const level of levels) {
+    const best = await biggestList(found.filter((entry) => entry.level === level));
+    if (!best) continue;
+    // Layer order when every frame on the way down is auto layout (a wrap
+    // grid, rows of cards), since centred cards of different heights sit at
+    // different y; canvas position otherwise.
+    const nodes = best.map((entry) => entry.node);
+    return best.every((entry) => entry.inAutoLayout) ? nodes : readingOrder(nodes);
+  }
+  return null;
+}
+
+// The largest set (two or more) of instances of one component whose bound
+// fields overlap, or null.
+async function biggestList(entries) {
+  if (entries.length < 2) return null;
+  const clusters = [];
+  for (const entry of entries) {
+    const fields = scanSelection([entry.node]).fields;
+    if (!fields.length) continue;
+    let main = null;
+    try {
+      main = await entry.node.getMainComponentAsync();
+    } catch (error) {
+      // A missing component: the instance still binds, so group it by name.
+    }
+    const owner = main && main.parent && main.parent.type === "COMPONENT_SET" ? main.parent : main;
+    const key = owner ? owner.id : entry.node.name;
+    let cluster = clusters.find((c) => c.key === key && fields.some((f) => c.fields.has(f)));
+    if (!cluster) clusters.push((cluster = { key, fields: new Set(), entries: [] }));
+    fields.forEach((field) => cluster.fields.add(field));
+    cluster.entries.push(entry);
+  }
+  const best = clusters.reduce((a, c) => (!a || c.entries.length > a.entries.length ? c : a), null);
+  return best && best.entries.length >= 2 ? best.entries : null;
+}
+
+// The selection with every list container (see repeatedInstances) replaced
+// by its instances. "@..." frames keep their own repeat.
+async function expandTargets(targets) {
+  const out = [];
+  for (const node of targets) {
+    const parsed = parseName(node.name);
+    const container = ["FRAME", "GROUP", "SECTION", "INSTANCE"].indexOf(node.type) !== -1;
+    const instances = container && !parsed.repeat && !parsed.bindings.length
+      ? await repeatedInstances(node)
+      : null;
+    if (instances) out.push.apply(out, instances);
+    else out.push(node);
+  }
+  return out;
 }
 
 function findFirstTextNode(node) {
@@ -866,12 +959,13 @@ async function loadFontsForTextNode(textNode) {
 // records are left unused and extra layers untouched. The one exception is a
 // selected auto-layout frame named "@...": it gets a child per record, its
 // first child duplicated as needed (Google Sheets Sync's repeating frames).
-// Each record is either a plain string (single-text mode) or an object
+// A selected frame of repeated bound instances counts as those instances
+// (expandTargets). Each record is either a plain string (single-text mode) or an object
 // of { layerName: value } pairs (mapped mode). `rawRecords`, in mapped mode,
 // are the source rows that layer names read from; `sources` holds every list
 // a // name can pick (API list paths, sheet tabs).
 async function populate(records, rawRecords, sources) {
-  const targets = getSelectedTargets();
+  const targets = await expandTargets(getSelectedTargets());
 
   if (targets.length === 0) {
     figma.notify("Select the layers to populate.");
