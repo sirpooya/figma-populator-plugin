@@ -235,10 +235,17 @@ Product-card mock data is served by the DDS dashboard (separate repo,
   `iconUrl` (`/api/figma/mock-products/icons/<name>.svg`). There is no
   separate `/categories` route. Products also carry `stock` (only when
   Digikala reports low stock; missing means not sent, not out of stock) and
-  `isAd` (always present). The Product Card binds them as `{Ads:isAd}` on
-  the title instance and `{visible:stock}` on List View's `middle-label`,
+  `isAd` (always present). The Product Card binds them as `{hasPrefix:isAd}`
+  on the title instance (the Title set's `hasPrefix` variant shows the
+  `prefixSlot` with the "سفارشی" ads label; renamed from `{Ads:isAd}` on
+  2026-12-05 after the Ads boolean was replaced, which left the label always
+  on) and `{visible:stock}` on List View's `sub-badge` (Limit Stock),
   whose text should read `{stock} عدد در انبار باقی‌مانده` (the Digikala
   font is not available to the Figma MCP, so that text is edited by hand).
+  Grid View also binds `color-label {visible:colors.0}` (65% of products
+  have no colors) and `middle-label-wrapper {visible:incredible}` (the
+  شگفت‌انگیز label). Layer names are kebab-case plus the binding, never a
+  slashed component path.
 - Gotcha: a layer renamed only as an override inside an instance loses that
   name when the plugin switches the instance's variant, because the new
   variant brings its own layers. So `{title}` and `ads-label` are named in
